@@ -1,0 +1,24 @@
+apiVersion: device-connector/v1alpha1
+kind: DeviceConnectorManifest
+metadata:
+  name: hikvision-isapi-access
+  displayName: "海康 ISAPI 门禁（只读）"
+  connectorKey: hikvision-isapi-access
+  version: "0.1.0"
+spec:
+  image: registry.example.com/hikvision-isapi-access:0.1.0
+  httpPort: 9001
+  healthCheckPath: /health
+  mqttTopicPrefix: "plugin/hikvision-isapi-access/"
+  deviceTypeSupport: direct
+  httpCallbacksEnabled: true
+  additionalInfo:
+    integration_kind: service_access
+  envVars:
+    LOG_LEVEL: "info"
+    SERVICE_SYNC_INTERVAL: "60s"
+  resources:
+    cpuRequest: "100m"
+    memoryRequest: "64Mi"
+    cpuLimit: "500m"
+    memoryLimit: "256Mi"
