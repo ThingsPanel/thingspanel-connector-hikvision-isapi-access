@@ -4,9 +4,9 @@ metadata:
   name: hikvision-isapi-access
   displayName: "海康ISAPI门禁采集与授权控制"
   connectorKey: hikvision-isapi-access
-  version: "1.1.0"
+  version: "1.1.1"
 spec:
-  image: ghcr.io/thingspanel/thingspanel-connector-hikvision-isapi-access:1.1.0
+  image: ghcr.io/thingspanel/thingspanel-connector-hikvision-isapi-access:1.1.1
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/hikvision-isapi-access/"

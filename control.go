@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ func controlBinding(cfg map[string]any) bool {
 
 func (h *pluginHandler) ensureCommandSubscription(id, token string, cfg map[string]any, m mqtt.Client) {
 	if !controlOptIn(cfg) || !controlBinding(cfg) || h.info.ServiceIdentifier != "hikvision-isapi-access" || !m.IsConnected() {
+		slog.Info("door command subscription unavailable", "opt_in", controlOptIn(cfg), "binding_valid", controlBinding(cfg), "service_valid", h.info.ServiceIdentifier == "hikvision-isapi-access", "mqtt_connected", m.IsConnected())
 		return
 	}
 	h.commandMu.Lock()
@@ -48,14 +50,22 @@ func (h *pluginHandler) ensureCommandSubscription(id, token string, cfg map[stri
 	}
 	h.commandMu.Unlock()
 	topic := commandTopicPrefix + stringValue(cfg["_platform_device_number"]) + "/+"
-	t := m.Subscribe(topic, 1, func(client mqtt.Client, msg mqtt.Message) { h.handleDoorCommand(id, token, cfg, m, client, msg) })
+	t := m.Subscribe(topic, 1, func(client mqtt.Client, msg mqtt.Message) { go h.handleDoorCommand(id, token, cfg, m, client, msg) })
 	if !t.WaitTimeout(5*time.Second) || t.Error() != nil {
+		slog.Warn("door command subscription not confirmed")
 		return
 	}
 	grant, ok := t.(*mqtt.SubscribeToken)
-	if !ok || grant.Result()[topic] != 1 {
+	if !ok {
+		slog.Warn("door command subscription result unavailable")
 		return
 	}
+	qos, present := grant.Result()[topic]
+	if !present || qos > 1 {
+		slog.Warn("door command subscription denied")
+		return
+	}
+	slog.Info("door command subscription ready", "qos", qos)
 	h.commandMu.Lock()
 	h.commandSubs[id] = m
 	h.commandMu.Unlock()
@@ -109,6 +119,7 @@ func parseDoorCommand(payload []byte) (doorCommand, error) {
 }
 
 func (h *pluginHandler) handleDoorCommand(id, token string, subscribedCfg map[string]any, subscribedClient, client mqtt.Client, msg mqtt.Message) {
+	slog.Info("door command received", "retained", msg.Retained())
 	if msg.Retained() || client != subscribedClient || !commandOptedInAndBound(id, token, subscribedCfg, h) {
 		return
 	}
@@ -155,6 +166,7 @@ func (h *pluginHandler) handleDoorCommand(id, token string, subscribedCfg map[st
 	results[messageID] = outcome
 	h.commandMu.Unlock()
 	ok := h.executeDoorCommand(id, token, subscribedCfg, msg.Payload())
+	slog.Info("door command completed", "confirmed", ok)
 	h.commandMu.Lock()
 	outcome.ok = ok
 	close(outcome.done)

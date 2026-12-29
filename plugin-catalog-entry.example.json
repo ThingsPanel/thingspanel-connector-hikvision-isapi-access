@@ -1,6 +1,6 @@
 {
   "id": "hikvision-isapi-access",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "kind": "service",
   "description": "海康 ISAPI 门禁只读采集，提供门点配置与历史事件摘要",
   "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",

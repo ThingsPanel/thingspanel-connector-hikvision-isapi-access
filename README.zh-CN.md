@@ -69,9 +69,13 @@ HTTP 写入响应本身不作为成功凭据。连接器发送命令后再次读
 
 `magnetic_type` 是门参数配置，不是当前门磁读数。事件响应中姓名、卡号、图片地址等个人字段不会进入遥测。
 
-## 本地模拟测试
+## 开发检查
 
-需要 Go 1.22 或更高版本，以及本机 `mosquitto`、`mosquitto_pub`、`mosquitto_sub`。从模块目录运行：
+```sh
+go test ./...
+go test -race ./...
+go vet ./...
+```
 
 ## 排障
 
@@ -85,21 +89,8 @@ HTTP 写入响应本身不作为成功凭据。连接器发送命令后再次读
 
 ## 许可证
 
-本连接器代码按 MIT 许可提供。第三方组件保留各自许可。直接依赖为 ThingsPanel Device Connector SDK Go `v1.1.0`、Eclipse Paho MQTT Go `v1.5.0` 和 `github.com/icholy/digest v0.1.22`。Paho 使用 EPL-2.0 / EDL-1.0 双许可，digest 使用 MIT。SDK 下载模块中没有随包提供 LICENSE 文件，使用前应复核其上游许可。
+本连接器代码按 MIT 许可提供。第三方组件保留各自许可。直接依赖为 ThingsPanel Device Connector SDK Go `v1.1.0`、Eclipse Paho MQTT Go `v1.5.0` 和 `github.com/icholy/digest v0.1.22`。Paho 使用 EPL-2.0 / EDL-1.0 双许可，digest 使用 MIT。SDK v1.1.0 的官方 Apache-2.0 追溯授权与范围声明保存在 `licenses/device-connector-sdk-go/`。
 
+命令排障时可检查运行日志中的 `door command subscription ready`、`door command received` 和 `door command completed`。订阅条件不满足时会记录 opt-in、绑定状态、服务标识是否匹配及 MQTT 是否连接的布尔值，日志不输出凭据和命令载荷。平台发现编号和绑定后的 `device_number` 可能不同，命令主题必须使用当前平台绑定编号。设备指令在后台执行，MQTT 收包循环保持可处理回执及连接消息。
 
-## 授权门控与命令例子
-
-接入点设置 `control_enabled=true`，使用已确认的绑定门编号，并为设备账号授予对应RemoteControl读取/写入权限。默认关闭。连接器先核对设备capabilities支持的命令与门号范围，再读取工作状态；已处于目标状态时不会重复写入。
-
-发送到 `plugin/hikvision-isapi-access/devices/command/<平台device_number>/<message_id>`，以下方法的params均为空：
-
-```json
-{"method":"open","params":{}}
-{"method":"close","params":{}}
-{"method":"alwaysOpen","params":{}}
-{"method":"alwaysClose","params":{}}
-{"method":"resume","params":{}}
-```
-
-拒绝任意门号/URL、额外参数、保留消息、未授权或过期绑定。动作不排队、不自动重试；每台绑定串行执行，超时或读回不匹配返回失败。回执主题为 `devices/command/response/<message_id>`，result=0表示目标锁状态/模式被独立回读确认，不是人员通行或门扇物理运动证明。进程内重复ID重发已存结果，不再次PUT，最多4096条；去重不跨进程持久化，调用方不可跨重启重放控制。
+MQTT 控制使用非阻塞收包回调，厂商 HTTP 请求及状态读回在后台处理，以便 QoS 1 回执能够继续被处理。该处理方式遵循 [Eclipse Paho 的回调说明](https://www.eclipse.org/lists/paho-dev/msg04716.html)。本地端到端用例按 QoS 1 下发命令。
