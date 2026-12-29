@@ -19,17 +19,21 @@ import (
 )
 
 type pluginHandler struct {
-	info      sdk.ConnectorInfo
-	mu        sync.RWMutex
-	bound     map[string]map[string]any
-	tokens    map[string]string
-	clients   map[string]mqtt.Client
-	reconcile chan struct{}
-	wake      chan struct{}
+	info           sdk.ConnectorInfo
+	mu             sync.RWMutex
+	bound          map[string]map[string]any
+	tokens         map[string]string
+	clients        map[string]mqtt.Client
+	reconcile      chan struct{}
+	wake           chan struct{}
+	commandSubs    map[string]mqtt.Client
+	commandMu      sync.Mutex
+	commandLocks   map[string]*sync.Mutex
+	commandResults map[string]map[string]*commandOutcome
 }
 
 func newPluginHandler(info sdk.ConnectorInfo) *pluginHandler {
-	return &pluginHandler{info: info, bound: map[string]map[string]any{}, tokens: map[string]string{}, clients: map[string]mqtt.Client{}, reconcile: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
+	return &pluginHandler{info: info, bound: map[string]map[string]any{}, tokens: map[string]string{}, clients: map[string]mqtt.Client{}, reconcile: make(chan struct{}, 1), wake: make(chan struct{}, 1), commandSubs: map[string]mqtt.Client{}, commandLocks: map[string]*sync.Mutex{}, commandResults: map[string]map[string]*commandOutcome{}}
 }
 func (h *pluginHandler) FormConfig(ctx context.Context) (sdk.FormConfig, error) {
 	return h.FormConfigFor(ctx, sdk.FormConfigRequest{})
@@ -46,6 +50,7 @@ func (h *pluginHandler) FormConfigFor(_ context.Context, req sdk.FormConfigReque
 		"poll_seconds":     map[string]any{"type": "integer", "title": "采集周期（秒）", "default": 30, "minimum": 10, "maximum": 3600},
 		"lookback_seconds": map[string]any{"type": "integer", "title": "历史事件补查窗口（秒）", "default": 300, "minimum": 30, "maximum": 86400},
 		"timeout_ms":       map[string]any{"type": "integer", "title": "请求超时（毫秒）", "default": 8000, "minimum": 500, "maximum": 60000},
+		"control_enabled":  map[string]any{"type": "boolean", "title": "允许远程门控制（默认关闭）", "default": false, "description": "仅在完成现场安全评估后显式开启；绑定设备范围内通过设备 MQTT 命令主题控制"},
 	}
 	return sdk.FormConfig{Schema: map[string]any{"type": "object", "title": "海康 ISAPI 门禁接入点", "required": []string{"base_url", "username", "password", "door_ids"}, "properties": props}}, nil
 }
@@ -130,6 +135,11 @@ func (h *pluginHandler) OnDeviceDelete(_ context.Context, req sdk.DeviceDeleteRe
 	h.dropClientLocked(req.DeviceID)
 	delete(h.bound, req.DeviceID)
 	delete(h.tokens, req.DeviceID)
+	delete(h.commandSubs, req.DeviceID)
+	h.commandMu.Lock()
+	delete(h.commandResults, req.DeviceID)
+	delete(h.commandLocks, req.DeviceID)
+	h.commandMu.Unlock()
 	select {
 	case h.wake <- struct{}{}:
 	default:
@@ -204,6 +214,9 @@ func (h *pluginHandler) publishTelemetry(ctx context.Context) {
 		if err != nil {
 			h.publishStatus(id, tokens[id], false)
 			continue
+		}
+		if m := h.mqttClient(id, tokens[id]); m != nil {
+			h.ensureCommandSubscription(id, tokens[id], configs[id], m)
 		}
 		call, cancel := context.WithTimeout(ctx, 20*time.Second)
 		door, err := c.ReadDoor(call, remote)

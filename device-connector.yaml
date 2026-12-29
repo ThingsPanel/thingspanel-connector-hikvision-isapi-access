@@ -2,11 +2,11 @@ apiVersion: device-connector/v1alpha1
 kind: DeviceConnectorManifest
 metadata:
   name: hikvision-isapi-access
-  displayName: "海康 ISAPI 门禁（只读）"
+  displayName: "海康ISAPI门禁采集与授权控制"
   connectorKey: hikvision-isapi-access
-  version: "0.1.0"
+  version: "1.1.0"
 spec:
-  image: registry.example.com/hikvision-isapi-access:0.1.0
+  image: ghcr.io/thingspanel/thingspanel-connector-hikvision-isapi-access:1.1.0
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/hikvision-isapi-access/"

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -62,13 +61,9 @@ func reconcilePluginOnce(ctx context.Context, p *sdk.PlatformClient, h *pluginHa
 			if id == "" {
 				continue
 			}
-			cfg := cloneMap(voucher)
-			cfg["_tp_scope"] = fmt.Sprint(a["tenant_id"], "/", a["id"])
-			pc := parseMap(d["protocol_config"])
-			cfg["remote_id"] = stringValue(pc["remote_id"])
+			cfg := platformDoorConfig(voucher, a, d)
 			dv := parseMap(d["voucher"])
 			token, _ := dv["username"].(string)
-			cfg["_tp_password"], _ = dv["password"].(string)
 			var e error
 			if _, ok := current[id]; !ok || tokens[id] != token {
 				e = h.OnDeviceAdd(ctx, sdk.DeviceAddRequest{DeviceID: id, DeviceConfig: cfg, AccessToken: token})

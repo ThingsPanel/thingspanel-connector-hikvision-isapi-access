@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -189,4 +190,152 @@ func eventID(e Event) string {
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{e.Time, e.DoorID, strconv.Itoa(e.Major), strconv.Itoa(e.Minor)}, "|")))
 	return hex.EncodeToString(sum[:])
+}
+
+type doorControlCapabilities struct {
+	DoorNo struct {
+		Min int `xml:"min,attr"`
+		Max int `xml:"max,attr"`
+	} `xml:"doorNo"`
+	Cmd struct {
+		Options string `xml:"opt,attr"`
+	} `xml:"cmd"`
+}
+
+type doorWorkStatus struct {
+	DoorStatus     []int `json:"doorStatus"`
+	DoorLockStatus []int `json:"doorLockStatus"`
+	MagneticStatus []int `json:"magneticStatus"`
+}
+type workStatusEnvelope struct {
+	AcsWorkStatus doorWorkStatus `json:"AcsWorkStatus"`
+}
+
+func (c *Client) ReadDoorWorkStatus(ctx context.Context, doorID string) (map[string]any, error) {
+	n, err := strconv.Atoi(doorID)
+	if err != nil || n < 1 || n > 64 {
+		return nil, fmt.Errorf("invalid door ID")
+	}
+	var response workStatusEnvelope
+	if err := c.request(ctx, http.MethodGet, "/ISAPI/AccessControl/AcsWorkStatus?format=json", nil, &response); err != nil {
+		return nil, err
+	}
+	index := n - 1
+	w := response.AcsWorkStatus
+	if index >= len(w.DoorStatus) || index >= len(w.DoorLockStatus) {
+		return nil, fmt.Errorf("door work status is missing requested door")
+	}
+	if w.DoorStatus[index] < 1 || w.DoorStatus[index] > 4 || w.DoorLockStatus[index] < 0 || w.DoorLockStatus[index] > 4 {
+		return nil, fmt.Errorf("door work status contains unsupported enum")
+	}
+	out := map[string]any{"door_status_code": w.DoorStatus[index], "door_status": doorModeLabel(w.DoorStatus[index]), "door_lock_status_code": w.DoorLockStatus[index], "door_lock_status": relayStatusLabel(w.DoorLockStatus[index])}
+	if index < len(w.MagneticStatus) {
+		if w.MagneticStatus[index] < 0 || w.MagneticStatus[index] > 4 {
+			return nil, fmt.Errorf("magnetic status contains unsupported enum")
+		}
+		out["magnetic_status_code"] = w.MagneticStatus[index]
+		out["magnetic_status"] = relayStatusLabel(w.MagneticStatus[index])
+	}
+	return out, nil
+}
+
+func doorModeLabel(code int) string {
+	switch code {
+	case 1:
+		return "sleep"
+	case 2:
+		return "remain_unlocked"
+	case 3:
+		return "remain_locked"
+	case 4:
+		return "controlled"
+	}
+	return "unknown"
+}
+func relayStatusLabel(code int) string {
+	switch code {
+	case 0:
+		return "normal_close"
+	case 1:
+		return "normal_open"
+	case 2:
+		return "short_circuit_alarm"
+	case 3:
+		return "broken_circuit_alarm"
+	case 4:
+		return "exception_alarm"
+	}
+	return "unknown"
+}
+
+func (c *Client) ReadDoorControlCapabilities(ctx context.Context) (doorControlCapabilities, error) {
+	body, err := c.requestRaw(ctx, http.MethodGet, "/ISAPI/AccessControl/RemoteControl/door/capabilities", "", nil)
+	if err != nil {
+		return doorControlCapabilities{}, err
+	}
+	var caps doorControlCapabilities
+	if err := xml.Unmarshal(body, &caps); err != nil || caps.DoorNo.Min < 1 || caps.DoorNo.Max < caps.DoorNo.Min || caps.Cmd.Options == "" {
+		return doorControlCapabilities{}, fmt.Errorf("invalid door control capabilities")
+	}
+	return caps, nil
+}
+
+func (c *Client) SendDoorControl(ctx context.Context, doorID, method string) error {
+	if _, err := strconv.Atoi(doorID); err != nil {
+		return fmt.Errorf("invalid door ID")
+	}
+	if !validDoorMethod(method) {
+		return fmt.Errorf("unsupported door method")
+	}
+	body := []byte(`<?xml version="1.0" encoding="UTF-8"?><RemoteControlDoor version="2.0" xmlns="http://www.isapi.org/ver20/XMLSchema"><cmd>` + method + `</cmd></RemoteControlDoor>`)
+	response, err := c.requestRaw(ctx, http.MethodPut, "/ISAPI/AccessControl/RemoteControl/door/"+url.PathEscape(doorID), "application/xml", body)
+	if err != nil {
+		return err
+	}
+	var status struct {
+		Code int    `xml:"statusCode"`
+		Text string `xml:"statusString"`
+	}
+	if err := xml.Unmarshal(response, &status); err != nil || (status.Code != 0 && status.Code != 1) {
+		return fmt.Errorf("ISAPI command response was not successful")
+	}
+	return nil
+}
+
+func validDoorMethod(method string) bool {
+	switch method {
+	case "open", "close", "alwaysOpen", "alwaysClose", "resume":
+		return true
+	}
+	return false
+}
+func (c *Client) requestRaw(ctx context.Context, method, path, contentType string, body []byte) ([]byte, error) {
+	u := *c.base
+	route := path
+	if i := strings.IndexByte(route, '?'); i >= 0 {
+		u.RawQuery = route[i+1:]
+		route = route[:i]
+	}
+	u.Path = strings.TrimRight(c.base.Path, "/") + route
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), reader)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ISAPI request")
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("ISAPI control request failed")
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil || len(data) >= 256<<10 || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("ISAPI control request was not confirmed")
+	}
+	return data, nil
 }
